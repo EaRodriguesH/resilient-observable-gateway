@@ -1,0 +1,66 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: edge-bff
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+
+gateway:
+  downstreams:
+    pricing:
+      base-url: ${PRICING_BASE_URL:http://localhost:8081}
+      connect-timeout-ms: ${PRICING_CONNECT_TIMEOUT_MS:500}
+      read-timeout-ms: ${PRICING_READ_TIMEOUT_MS:1200}
+    inventory:
+      base-url: ${INVENTORY_BASE_URL:http://localhost:8082}
+      connect-timeout-ms: ${INVENTORY_CONNECT_TIMEOUT_MS:500}
+      read-timeout-ms: ${INVENTORY_READ_TIMEOUT_MS:1200}
+  resilience:
+    timeout-ms: ${GATEWAY_TIMEOUT_MS:1000}
+    circuit-breaker:
+      sliding-window-size: ${CB_SLIDING_WINDOW_SIZE:6}
+      minimum-number-of-calls: ${CB_MIN_CALLS:4}
+      failure-rate-threshold: ${CB_FAILURE_RATE:50.0}
+      wait-duration-open-ms: ${CB_WAIT_OPEN_MS:5000}
+      permitted-half-open-calls: ${CB_HALF_OPEN_CALLS:2}
+    retry:
+      max-attempts: ${RETRY_MAX_ATTEMPTS:3}
+      initial-interval-ms: ${RETRY_INITIAL_INTERVAL_MS:100}
+      multiplier: ${RETRY_MULTIPLIER:2.0}
+      randomization-factor: ${RETRY_JITTER_FACTOR:0.4}
+    bulkhead:
+      max-concurrent-calls: ${BULKHEAD_MAX_CONCURRENT:10}
+      max-wait-duration-ms: ${BULKHEAD_MAX_WAIT_MS:50}
+  idempotency:
+    ttl-seconds: ${IDEMPOTENCY_TTL_SECONDS:3600}
+    max-entries: ${IDEMPOTENCY_MAX_ENTRIES:5000}
+  cache:
+    price-ttl-seconds: ${PRICE_CACHE_TTL_SECONDS:300}
+    max-entries: ${PRICE_CACHE_MAX_ENTRIES:1000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318/v1/traces}
+      export:
+        enabled: ${OTEL_EXPORT_ENABLED:false}
+
+logging:
+  structured:
+    format:
+      console: ecs
