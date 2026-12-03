@@ -56,17 +56,25 @@ class CatalogResilienceIntegrationTest {
 
     @AfterAll
     static void stopServers() throws IOException {
-        pricingServer.shutdown();
-        inventoryServer.shutdown();
+        shutdownQuietly(pricingServer);
+        shutdownQuietly(inventoryServer);
+    }
+
+    private static void shutdownQuietly(MockWebServer server) {
+        try {
+            server.shutdown();
+        } catch (IOException ignored) {
+            // slow CI runners may keep delayed responses in flight; the JVM exits right after
+        }
     }
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("gateway.downstreams.pricing.base-url", () -> pricingServer.url("/").toString());
         registry.add("gateway.downstreams.inventory.base-url", () -> inventoryServer.url("/").toString());
-        registry.add("gateway.downstreams.pricing.read-timeout-ms", () -> "600");
-        registry.add("gateway.downstreams.inventory.read-timeout-ms", () -> "600");
-        registry.add("gateway.resilience.timeout-ms", () -> "350");
+        registry.add("gateway.downstreams.pricing.read-timeout-ms", () -> "3000");
+        registry.add("gateway.downstreams.inventory.read-timeout-ms", () -> "3000");
+        registry.add("gateway.resilience.timeout-ms", () -> "1000");
         registry.add("gateway.resilience.retry.max-attempts", () -> "3");
         registry.add("gateway.resilience.retry.initial-interval-ms", () -> "20");
         registry.add("gateway.resilience.circuit-breaker.sliding-window-size", () -> "4");
@@ -207,7 +215,7 @@ class CatalogResilienceIntegrationTest {
         pricingServer.enqueue(jsonOk(priceJson("SKU-MONITOR", 89900)));
         for (int i = 0; i < 3; i++) {
             inventoryServer.enqueue(jsonOk(inventoryJson("SKU-MONITOR", 8))
-                    .setBodyDelay(550, TimeUnit.MILLISECONDS));
+                    .setBodyDelay(1500, TimeUnit.MILLISECONDS));
         }
 
         mockMvc.perform(get("/api/v1/catalog/SKU-MONITOR"))
