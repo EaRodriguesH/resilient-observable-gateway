@@ -121,7 +121,7 @@ public class ResilienceConfig {
         RetryConfig config = RetryConfig.custom()
                 .maxAttempts(r.maxAttempts())
                 .intervalFunction(interval)
-                .retryExceptions(DownstreamUnavailableException.class, TimeoutException.class)
+                .retryOnException(ResilienceConfig::isRetryable)
                 .ignoreExceptions(DownstreamNotFoundException.class, DownstreamConflictException.class)
                 .build();
         RetryRegistry registry = RetryRegistry.of(config);
@@ -129,6 +129,17 @@ public class ResilienceConfig {
         registry.retry("inventory");
         TaggedRetryMetrics.ofRetryRegistry(registry).bindTo(meterRegistry);
         return registry;
+    }
+
+    static boolean isRetryable(Throwable ex) {
+        if (ex instanceof TimeoutException) {
+            return true;
+        }
+        if (ex instanceof DownstreamUnavailableException due) {
+            String reason = due.getReason();
+            return !"CIRCUIT_OPEN".equals(reason) && !"BULKHEAD_FULL".equals(reason);
+        }
+        return false;
     }
 
     @Bean

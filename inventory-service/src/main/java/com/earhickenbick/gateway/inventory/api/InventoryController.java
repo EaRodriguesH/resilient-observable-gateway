@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -33,8 +34,9 @@ public class InventoryController {
     @PostMapping("/{sku}/reserve")
     public ResponseEntity<?> reserve(
             @PathVariable String sku,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody StockReservationRequestDto request) {
-        return catalogService.reserve(sku, request.quantity())
+        return catalogService.reserve(sku, request.quantity(), idempotencyKey)
                 .<ResponseEntity<?>>map(res -> ResponseEntity.status(HttpStatus.CREATED).body(res))
                 .orElseGet(() -> notFound(sku));
     }

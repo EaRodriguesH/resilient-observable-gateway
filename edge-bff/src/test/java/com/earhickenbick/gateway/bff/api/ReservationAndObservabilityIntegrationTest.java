@@ -7,6 +7,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.QueueDispatcher;
+import okhttp3.mockwebserver.RecordedRequest;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,7 +75,8 @@ class ReservationAndObservabilityIntegrationTest {
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("gateway.downstreams.pricing.base-url", () -> pricingServer.url("/").toString());
         registry.add("gateway.downstreams.inventory.base-url", () -> inventoryServer.url("/").toString());
-        registry.add("gateway.resilience.timeout-ms", () -> "1500");
+        registry.add("gateway.downstreams.inventory.read-timeout-ms", () -> "900");
+        registry.add("gateway.resilience.timeout-ms", () -> "500");
         registry.add("gateway.resilience.retry.max-attempts", () -> "2");
         registry.add("gateway.resilience.retry.initial-interval-ms", () -> "20");
         registry.add("gateway.resilience.bulkhead.max-concurrent-calls", () -> "1");
@@ -82,9 +84,15 @@ class ReservationAndObservabilityIntegrationTest {
     }
 
     @BeforeEach
-    void resetState() {
+    void resetState() throws InterruptedException {
         pricingServer.setDispatcher(new QueueDispatcher());
         inventoryServer.setDispatcher(new QueueDispatcher());
+        while (pricingServer.takeRequest(10, TimeUnit.MILLISECONDS) != null) {
+            // drain
+        }
+        while (inventoryServer.takeRequest(10, TimeUnit.MILLISECONDS) != null) {
+            // drain
+        }
         circuitBreakerRegistry.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
         idempotencyStore.clear();
         stalePriceCache.clear();
@@ -256,5 +264,36 @@ class ReservationAndObservabilityIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.circuitBreakers.pricing.state").value("CLOSED"))
                 .andExpect(jsonPath("$.bulkheads.inventory.maxAllowedConcurrentCalls").value(1));
+    }
+
+    @Test
+    void propagatesIdempotencyKeyAcrossWriteTimeoutAndSafeRetry() throws Exception {
+        pricingServer.enqueue(json(200, priceJson("SKU-KEYBOARD", 14990)));
+        inventoryServer.enqueue(json(201, reservationJson("res-timeout-1", "SKU-KEYBOARD", 1, 41))
+                .setBodyDelay(700, TimeUnit.MILLISECONDS));
+
+        mockMvc.perform(post("/api/v1/reservations")
+                        .header(ReservationController.IDEMPOTENCY_HEADER, "req-timeout-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sku\":\"SKU-KEYBOARD\",\"quantity\":1}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.reason").value("TIMEOUT"));
+
+        pricingServer.enqueue(json(200, priceJson("SKU-KEYBOARD", 14990)));
+        inventoryServer.enqueue(json(201, reservationJson("res-timeout-1", "SKU-KEYBOARD", 1, 41)));
+
+        mockMvc.perform(post("/api/v1/reservations")
+                        .header(ReservationController.IDEMPOTENCY_HEADER, "req-timeout-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sku\":\"SKU-KEYBOARD\",\"quantity\":1}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.reservationId").value("res-timeout-1"));
+
+        RecordedRequest firstInv = inventoryServer.takeRequest(1, TimeUnit.SECONDS);
+        RecordedRequest secondInv = inventoryServer.takeRequest(1, TimeUnit.SECONDS);
+        assertThat(firstInv).isNotNull();
+        assertThat(secondInv).isNotNull();
+        assertThat(firstInv.getHeader("Idempotency-Key")).isEqualTo("req-timeout-01");
+        assertThat(secondInv.getHeader("Idempotency-Key")).isEqualTo("req-timeout-01");
     }
 }

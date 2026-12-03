@@ -7,6 +7,13 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -120,5 +127,72 @@ class IdempotencyStoreTest {
         IdempotencyStore.ExecutionResult rerunK1 = store.execute("k1", hash, () -> sampleReceipt("res-1b"));
         assertThat(rerunK1.replayed()).isFalse();
         assertThat(rerunK1.receipt().reservationId()).isEqualTo("res-1b");
+    }
+
+    @Test
+    void serializesConcurrentCallsAfterFirstFailureWithoutDuplicateExecution() throws Exception {
+        IdempotencyStore store = new IdempotencyStore(props(60, 100), Clock.systemUTC());
+        String hash = store.hashRequest("SKU-KEYBOARD", 2);
+        int threads = 16;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger inFlight = new AtomicInteger(0);
+        AtomicInteger maxConcurrent = new AtomicInteger(0);
+        AtomicInteger attempts = new AtomicInteger(0);
+        AtomicInteger successes = new AtomicInteger(0);
+        AtomicInteger failures = new AtomicInteger(0);
+        AtomicInteger replays = new AtomicInteger(0);
+
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await(5, TimeUnit.SECONDS);
+                        IdempotencyStore.ExecutionResult res = store.execute("race-key", hash, () -> {
+                            int active = inFlight.incrementAndGet();
+                            maxConcurrent.accumulateAndGet(active, Math::max);
+                            try {
+                                Thread.sleep(25);
+                                int attempt = attempts.incrementAndGet();
+                                if (attempt == 1) {
+                                    throw new IllegalStateException("first attempt fails");
+                                }
+                                return sampleReceipt("res-winner");
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                                throw new IllegalStateException(ex);
+                            } finally {
+                                inFlight.decrementAndGet();
+                            }
+                        });
+                        if (res.replayed()) {
+                            replays.incrementAndGet();
+                        } else {
+                            successes.incrementAndGet();
+                        }
+                    } catch (IllegalStateException ex) {
+                        failures.incrementAndGet();
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }));
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(maxConcurrent.get()).isEqualTo(1);
+        assertThat(attempts.get()).isEqualTo(2);
+        assertThat(failures.get()).isEqualTo(1);
+        assertThat(successes.get()).isEqualTo(1);
+        assertThat(replays.get()).isEqualTo(threads - 2);
     }
 }

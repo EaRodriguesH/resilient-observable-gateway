@@ -2,7 +2,7 @@
 
 > **Português (BR)** | **[English version below](#english-version)**
 
-Gateway/BFF em Java 17 + Spring Boot 3.5 multi-módulo para demonstrar **resiliência de microserviços** (Resilience4j) e **observabilidade de ponta a ponta** (OpenTelemetry, Micrometer/Prometheus, logs estruturados ECS e `X-Correlation-Id`), com suíte **100% offline (49 testes)** via `MockWebServer` e stack opcional de observabilidade via Docker Compose.
+Gateway/BFF em Java 17 + Spring Boot 3.5 multi-módulo para demonstrar **resiliência de microserviços** (Resilience4j) e **observabilidade de ponta a ponta** (OpenTelemetry, Micrometer/Prometheus, logs estruturados ECS e `X-Correlation-Id`), com suíte **100% offline (52 testes)** via `MockWebServer` e stack opcional de observabilidade via Docker Compose.
 
 ## Arquitetura
 
@@ -32,7 +32,7 @@ flowchart LR
 ## Padrões implementados
 
 - **Circuit Breaker:** janela deslizante configurável; erros de negócio (`404`, `409`) são ignorados e nunca abrem o disjuntor.
-- **Retry com Exponential Backoff + Jitter:** aplicado apenas em leituras (`GET`) para falhas transitórias (`5xx`, rede, timeout).
+- **Retry com Exponential Backoff + Jitter:** aplicado apenas em leituras (`GET`) para falhas transitórias (`5xx`, rede, timeout). Falhas de fail-fast (`CIRCUIT_OPEN`, `BULKHEAD_FULL`) nunca são retentadas para não inflar latência nem pressão.
 - **TimeLimiter & Bulkhead:** timeout por chamada downstream e limite de concorrência isolado por serviço (`pricing` e `inventory`).
 - **Fallback degradado explícito:** nunca inventa preço nem estoque. Se `pricing` falhar após já ter respondido antes, serve o último preço dentro do TTL marcando `priceStatus: "STALE_CACHE"`, `degraded: true` e header `X-Gateway-Degraded: true`; sem cache, retorna `UNAVAILABLE_FALLBACK` com valor `null`. Se ambos os downstreams falharem sem cache, retorna `503 Service Unavailable` em `ProblemDetail`.
 - **Idempotência em `POST /api/v1/reservations`:** exige `Idempotency-Key`, calcula SHA-256 canônico (`sku:quantity`), faz replay (`200 OK` + `X-Idempotency-Replayed: true`) sem chamar downstreams de novo e retorna `409 Conflict` se a mesma chave for reutilizada com payload diferente.
@@ -40,7 +40,7 @@ flowchart LR
 
 ## ADRs curtos
 
-- **ADR-01 — Sem retry automático em escrita (`POST /reserve`):** retentar cegamente uma chamada `POST` não-idempotente no downstream pode duplicar reservas sob timeout de rede. O `edge-bff` protege a escrita com Circuit Breaker, Bulkhead e TimeLimiter, enquanto o cliente retenta com segurança usando `Idempotency-Key`.
+- **ADR-01 — Idempotência ponta a ponta sem retry cego em escrita (`POST /reserve`):** o `edge-bff` protege a escrita com Circuit Breaker, Bulkhead e TimeLimiter sem retry automático, e propaga o header `Idempotency-Key` ao `inventory-service`, que deduplica reservas por chave. Assim, mesmo que um timeout aconteça depois da baixa de estoque no downstream, o cliente pode retentar com a mesma `Idempotency-Key` sem duplicar a reserva.
 - **ADR-02 — Fallback explícito em vez de dados fabricados:** em sistemas financeiros/catálogo, inventar preço `0` ou estoque `true` mascara falhas. O contrato expõe `degraded`, `priceStatus`, `inventoryStatus` e `degradedReasons`.
 - **ADR-03 — Composição programática do Resilience4j:** o `ResilientExecutor` compõe `Retry -> CircuitBreaker -> Bulkhead -> TimeLimiter` explicitamente no código, evitando surpresas de ordem de proxies AOP e propagando `MDC` para o pool assíncrono.
 - **ADR-04 — Armazenamento limitado em memória:** `IdempotencyStore` e `StalePriceCache` usam TTL e teto de entradas (`maxEntries`) para manter o projeto autocontido sem banco externo, com escopo de instância única claramente documentado.
@@ -57,7 +57,7 @@ Requer JDK 17+ (testado com JDK 21 e `--release 17`):
 ./mvnw clean verify
 ```
 
-Total: **49 testes** (`common-observability`: 12, `pricing-service`: 6, `inventory-service`: 7, `edge-bff`: 24), sem Docker nem serviços externos.
+Total: **52 testes** (`common-observability`: 12, `pricing-service`: 6, `inventory-service`: 8, `edge-bff`: 26), sem Docker nem serviços externos.
 
 ## Exemplos em PowerShell 5.1 (executados localmente)
 
@@ -117,6 +117,7 @@ docker compose up -d
 - **Estado em memória:** estoque, cache de preços e chaves de idempotência ficam em memória por instância; em produção multi-réplica exigiriam Redis/PostgreSQL compartilhado.
 - **End-to-end com Docker Compose:** `docker compose config` foi validado, mas a subida real de Prometheus/Grafana/OTel Collector é opcional e não faz parte da suíte de testes offline.
 - **Exportação OTLP desligada por padrão (`OTEL_EXPORT_ENABLED=false`):** evita ruído de conexão recusada quando o collector não está rodando localmente.
+- **Endpoints Actuator abertos localmente:** `/actuator/prometheus` e `/actuator/metrics` não exigem autenticação neste projeto (e `health.show-details: when_authorized` só diferencia usuários autenticados quando o Spring Security está habilitado). Em produção, restrinja `/actuator/**` à rede interna ou proteja com Spring Security.
 - **Endpoints `/internal/chaos`:** ficam desabilitados por padrão (`403`) se `CHAOS_ADMIN_API_KEY` não for definida; destinam-se apenas a demonstração e testes controlados.
 
 ---
@@ -124,7 +125,7 @@ docker compose up -d
 <a id="english-version"></a>
 # English Version
 
-Multi-module Java 17 + Spring Boot 3.5 gateway/BFF showcasing **microservice resilience** (Resilience4j) and **end-to-end observability** (OpenTelemetry, Micrometer/Prometheus, ECS structured logs, `X-Correlation-Id`), backed by **49 offline tests** using `MockWebServer` plus an optional Docker Compose observability stack.
+Multi-module Java 17 + Spring Boot 3.5 gateway/BFF showcasing **microservice resilience** (Resilience4j) and **end-to-end observability** (OpenTelemetry, Micrometer/Prometheus, ECS structured logs, `X-Correlation-Id`), backed by **52 offline tests** using `MockWebServer` plus an optional Docker Compose observability stack.
 
 ## Highlights
 
@@ -139,7 +140,7 @@ Multi-module Java 17 + Spring Boot 3.5 gateway/BFF showcasing **microservice res
 ./mvnw clean verify
 ```
 
-Runs all 49 tests across `common-observability` (12), `pricing-service` (6), `inventory-service` (7), and `edge-bff` (24) completely offline.
+Runs all 52 tests across `common-observability` (12), `pricing-service` (6), `inventory-service` (8), and `edge-bff` (26) completely offline.
 
 ## Honest Limitations
 

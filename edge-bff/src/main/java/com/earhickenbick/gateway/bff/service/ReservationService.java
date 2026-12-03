@@ -37,7 +37,7 @@ public class ReservationService {
 
         IdempotencyStore.ExecutionResult result = idempotencyStore.execute(key, hash, () -> {
             PriceQuoteDto price = pricingClient.fetchPrice(sku);
-            StockReservationResponseDto reserved = inventoryClient.reserveStock(sku, quantity);
+            StockReservationResponseDto reserved = inventoryClient.reserveStock(sku, quantity, key);
             long totalCents = Math.multiplyExact(price.unitPriceCents(), quantity);
             return new ReservationReceiptDto(
                     reserved.reservationId(),

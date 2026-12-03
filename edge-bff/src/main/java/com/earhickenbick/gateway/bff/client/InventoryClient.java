@@ -31,8 +31,8 @@ public class InventoryClient {
         return resilientExecutor.executeRead(DOWNSTREAM, () -> callGetInventory(sku));
     }
 
-    public StockReservationResponseDto reserveStock(String sku, int quantity) {
-        return resilientExecutor.executeWrite(DOWNSTREAM, () -> callReserve(sku, quantity));
+    public StockReservationResponseDto reserveStock(String sku, int quantity, String idempotencyKey) {
+        return resilientExecutor.executeWrite(DOWNSTREAM, () -> callReserve(sku, quantity, idempotencyKey));
     }
 
     private InventorySnapshotDto callGetInventory(String sku) {
@@ -58,10 +58,11 @@ public class InventoryClient {
         }
     }
 
-    private StockReservationResponseDto callReserve(String sku, int quantity) {
+    private StockReservationResponseDto callReserve(String sku, int quantity, String idempotencyKey) {
         try {
             StockReservationResponseDto reservation = restClient.post()
                     .uri("/api/v1/inventory/{sku}/reserve", sku)
+                    .header("Idempotency-Key", idempotencyKey)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(new StockReservationRequestDto(quantity))
                     .retrieve()

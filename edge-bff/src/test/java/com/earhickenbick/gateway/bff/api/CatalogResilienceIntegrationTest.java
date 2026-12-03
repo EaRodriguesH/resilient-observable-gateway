@@ -233,14 +233,21 @@ class CatalogResilienceIntegrationTest {
                 .isEqualTo(CircuitBreaker.State.OPEN);
 
         int pricingCallsBeforeShortCircuit = pricingServer.getRequestCount();
+        long notPermittedBefore = circuitBreakerRegistry.circuitBreaker("pricing")
+                .getMetrics().getNumberOfNotPermittedCalls();
         inventoryServer.enqueue(jsonOk(inventoryJson("SKU-DOCK", 5)));
 
+        long startNanos = System.nanoTime();
         mockMvc.perform(get("/api/v1/catalog/SKU-DOCK"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.priceStatus").value("UNAVAILABLE_FALLBACK"))
                 .andExpect(jsonPath("$.degradedReasons", hasItem("pricing:CIRCUIT_OPEN")));
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
 
         assertThat(pricingServer.getRequestCount()).isEqualTo(pricingCallsBeforeShortCircuit);
+        assertThat(circuitBreakerRegistry.circuitBreaker("pricing")
+                .getMetrics().getNumberOfNotPermittedCalls() - notPermittedBefore).isEqualTo(1L);
+        assertThat(elapsedMs).isLessThan(150L);
     }
 
     @Test

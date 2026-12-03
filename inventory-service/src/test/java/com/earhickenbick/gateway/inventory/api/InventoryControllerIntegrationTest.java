@@ -75,6 +75,34 @@ class InventoryControllerIntegrationTest {
     }
 
     @Test
+    void deduplicatesReservationWithSameIdempotencyKeyAndRejectsMismatch() throws Exception {
+        String firstBody = mockMvc.perform(post("/api/v1/inventory/SKU-MONITOR/reserve")
+                        .header("Idempotency-Key", "inv-idem-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\": 2}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.remainingQuantity").value(6))
+                .andReturn().getResponse().getContentAsString();
+
+        String secondBody = mockMvc.perform(post("/api/v1/inventory/SKU-MONITOR/reserve")
+                        .header("Idempotency-Key", "inv-idem-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\": 2}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.remainingQuantity").value(6))
+                .andReturn().getResponse().getContentAsString();
+
+        org.assertj.core.api.Assertions.assertThat(secondBody).isEqualTo(firstBody);
+
+        mockMvc.perform(post("/api/v1/inventory/SKU-MONITOR/reserve")
+                        .header("Idempotency-Key", "inv-idem-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"quantity\": 4}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.title").value("Idempotency Key Conflict"));
+    }
+
+    @Test
     void returns409WhenStockIsInsufficient() throws Exception {
         mockMvc.perform(post("/api/v1/inventory/SKU-DOCK/reserve")
                         .contentType(MediaType.APPLICATION_JSON)

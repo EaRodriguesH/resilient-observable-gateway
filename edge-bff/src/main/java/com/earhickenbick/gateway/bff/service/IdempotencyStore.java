@@ -9,11 +9,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 @Component
@@ -23,8 +23,12 @@ public class IdempotencyStore {
 
     private record StoredRecord(String requestHash, ReservationReceiptDto receipt, Instant expiresAt) {}
 
+    private static final class KeyLock {
+        int waiters;
+    }
+
     private final Map<String, StoredRecord> records = new LinkedHashMap<>(64, 0.75f, true);
-    private final ConcurrentHashMap<String, Object> keyLocks = new ConcurrentHashMap<>();
+    private final Map<String, KeyLock> keyLocks = new HashMap<>();
     private final Clock clock;
     private final long ttlSeconds;
     private final int maxEntries;
@@ -63,7 +67,7 @@ public class IdempotencyStore {
     }
 
     public ExecutionResult execute(String key, String requestHash, Supplier<ReservationReceiptDto> action) {
-        Object lock = keyLocks.computeIfAbsent(key, k -> new Object());
+        KeyLock lock = acquireLock(key);
         try {
             synchronized (lock) {
                 StoredRecord existing = findValid(key);
@@ -79,13 +83,34 @@ public class IdempotencyStore {
                 return new ExecutionResult(created, false);
             }
         } finally {
-            keyLocks.remove(key, lock);
+            releaseLock(key, lock);
         }
     }
 
-    public synchronized void clear() {
-        records.clear();
-        keyLocks.clear();
+    public void clear() {
+        synchronized (this) {
+            records.clear();
+        }
+        synchronized (keyLocks) {
+            keyLocks.clear();
+        }
+    }
+
+    private KeyLock acquireLock(String key) {
+        synchronized (keyLocks) {
+            KeyLock lock = keyLocks.computeIfAbsent(key, k -> new KeyLock());
+            lock.waiters++;
+            return lock;
+        }
+    }
+
+    private void releaseLock(String key, KeyLock lock) {
+        synchronized (keyLocks) {
+            lock.waiters--;
+            if (lock.waiters <= 0) {
+                keyLocks.remove(key, lock);
+            }
+        }
     }
 
     private synchronized StoredRecord findValid(String key) {

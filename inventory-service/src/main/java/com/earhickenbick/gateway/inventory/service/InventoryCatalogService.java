@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class InventoryCatalogService {
 
     private record StockSeed(int quantity, String warehouse) {}
+    private record ReservedEntry(String sku, int quantity, StockReservationResponseDto response) {}
 
     private static final Map<String, StockSeed> INITIAL_STOCK = Map.of(
             "SKU-KEYBOARD", new StockSeed(42, "US-EAST-1"),
@@ -28,6 +29,8 @@ public class InventoryCatalogService {
 
     private final Map<String, AtomicInteger> stock = new ConcurrentHashMap<>();
     private final Map<String, String> warehouses = new ConcurrentHashMap<>();
+    private final Map<String, ReservedEntry> reservationsByKey = new ConcurrentHashMap<>();
+    private final Object reservationLock = new Object();
     private final ChaosEngine chaosEngine;
     private final Clock clock;
 
@@ -38,12 +41,15 @@ public class InventoryCatalogService {
     }
 
     public void resetCatalog() {
-        stock.clear();
-        warehouses.clear();
-        INITIAL_STOCK.forEach((sku, seed) -> {
-            stock.put(sku, new AtomicInteger(seed.quantity()));
-            warehouses.put(sku, seed.warehouse());
-        });
+        synchronized (reservationLock) {
+            stock.clear();
+            warehouses.clear();
+            reservationsByKey.clear();
+            INITIAL_STOCK.forEach((sku, seed) -> {
+                stock.put(sku, new AtomicInteger(seed.quantity()));
+                warehouses.put(sku, seed.warehouse());
+            });
+        }
     }
 
     public Optional<InventorySnapshotDto> findInventory(String rawSku) {
@@ -63,30 +69,48 @@ public class InventoryCatalogService {
         ));
     }
 
-    public Optional<StockReservationResponseDto> reserve(String rawSku, int quantity) {
+    public Optional<StockReservationResponseDto> reserve(String rawSku, int quantity, String idempotencyKey) {
         String sku = validateSku(rawSku);
         if (quantity < 1 || quantity > 100) {
             throw new IllegalArgumentException("quantity must be between 1 and 100");
         }
+        String cleanKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey.trim();
         chaosEngine.applyIfEnabled("reserve:" + sku);
-        AtomicInteger counter = stock.get(sku);
-        if (counter == null) {
-            return Optional.empty();
-        }
-        int remaining = counter.updateAndGet(current -> {
-            if (current < quantity) {
-                throw new InsufficientStockException(sku, quantity, current);
+
+        synchronized (reservationLock) {
+            if (cleanKey != null) {
+                ReservedEntry existing = reservationsByKey.get(cleanKey);
+                if (existing != null) {
+                    if (!existing.sku().equals(sku) || existing.quantity() != quantity) {
+                        throw new IllegalStateException(
+                                "Idempotency-Key already used for a different reservation payload");
+                    }
+                    return Optional.of(existing.response());
+                }
             }
-            return current - quantity;
-        });
-        return Optional.of(new StockReservationResponseDto(
-                "res-" + UUID.randomUUID(),
-                sku,
-                quantity,
-                remaining,
-                warehouses.get(sku),
-                clock.instant()
-        ));
+            AtomicInteger counter = stock.get(sku);
+            if (counter == null) {
+                return Optional.empty();
+            }
+            int remaining = counter.updateAndGet(current -> {
+                if (current < quantity) {
+                    throw new InsufficientStockException(sku, quantity, current);
+                }
+                return current - quantity;
+            });
+            StockReservationResponseDto response = new StockReservationResponseDto(
+                    "res-" + UUID.randomUUID(),
+                    sku,
+                    quantity,
+                    remaining,
+                    warehouses.get(sku),
+                    clock.instant()
+            );
+            if (cleanKey != null) {
+                reservationsByKey.put(cleanKey, new ReservedEntry(sku, quantity, response));
+            }
+            return Optional.of(response);
+        }
     }
 
     private String validateSku(String rawSku) {
